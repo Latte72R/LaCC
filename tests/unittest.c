@@ -330,6 +330,7 @@ int main() {
   CHECK(enum_init_test1(), 1);
   CHECK(enum_init_test2(), 1);
 
+  CHECK(macro_line_test(), 1);
   CHECK(macro_test1(), 42);
   CHECK(macro_test2(), 25);
   CHECK(macro_test3(), 0);
