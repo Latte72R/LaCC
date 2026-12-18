@@ -3,6 +3,15 @@
 */
 #include "../angle_include.h"
 
+#define CURRENT_LINE() __LINE__
+int macro_line_test() {
+  int before = __LINE__;
+
+#include "line_number.h"
+  return CURRENT_LINE() == before + 3 && __LINE__ == CURRENT_LINE() && header_line == 1;
+}
+#undef CURRENT_LINE
+
 int strcmp(const char *s1, const char *s2);
 
 /* Macros under test */

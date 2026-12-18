@@ -14,6 +14,8 @@ struct InputContext {
   char *input;
   char *path;
   int line_offset;
+  char *last_pos;
+  int last_line;
 };
 
 static InputContext *current_input_context = 0;
@@ -25,6 +27,8 @@ void push_input_context(char *input, char *path, int line_offset) {
   ctx->input = input;
   ctx->path = path;
   ctx->line_offset = line_offset;
+  ctx->last_pos = input;
+  ctx->last_line = line_offset + 1;
   ctx->prev = current_input_context;
   current_input_context = ctx;
 }
@@ -48,28 +52,30 @@ static void compute_line_info(InputContext *ctx, char *loc, const char **out_lin
   while (*end != '\n' && *end != '\0')
     end++;
 
-  int line_num = ctx ? ctx->line_offset + 1 : 1;
-  if (input_start) {
-    for (const char *p = input_start; p < line; p++)
-      if (*p == '\n')
-        line_num++;
-  }
-
-  int column = (int)(loc - line);
   *out_line_start = line;
   *out_line_end = end;
-  *out_line = line_num;
-  *out_column = column;
+  *out_line = get_line_number(loc);
+  *out_column = (int)(loc - line);
 }
 
 int get_line_number(char *pos) {
   InputContext *ctx = current_input_context;
-  if (!ctx || !ctx->input || !pos)
+  char *p = ctx ? ctx->input : user_input;
+  if (!p || !pos)
     return 1;
-  int line = ctx->line_offset + 1;
-  for (char *p = ctx->input; p < pos && *p; p++)
+
+  int line = ctx ? ctx->line_offset + 1 : 1;
+  if (ctx && pos >= ctx->last_pos) {
+    p = ctx->last_pos;
+    line = ctx->last_line;
+  }
+  for (; p < pos && *p; p++)
     if (*p == '\n')
       line++;
+  if (ctx) {
+    ctx->last_pos = p;
+    ctx->last_line = line;
+  }
   return line;
 }
 
