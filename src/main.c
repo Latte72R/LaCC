@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 
 #include "codegen.h"
 #include "diagnostics.h"
@@ -6,14 +7,11 @@
 #include "runtime.h"
 #include "source.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 static char *duplicate_cstring(const char *src) {
@@ -74,160 +72,26 @@ static void append_include_path_if_absent(const char *path) {
   tail->next = ip;
 }
 
-static void rstrip_whitespace(char *s) {
-  size_t len = strlen(s);
-  while (len > 0 && isspace((unsigned char)s[len - 1])) {
-    s[--len] = '\0';
-  }
-}
+static void add_system_include_paths(void) {
+  char file[PATH_MAX];
+  ssize_t len = readlink("/proc/self/exe", file, sizeof file);
+  if (len < 0 || len >= sizeof file)
+    error("cannot locate compiler executable");
+  file[len] = '\0';
+  char *name = strrchr(file, '/') + 1;
+  if (name - file + sizeof "system_include_paths.txt" > sizeof file)
+    error("compiler directory path too long");
+  strcpy(name, "system_include_paths.txt");
 
-static char *lstrip_whitespace(char *s) {
-  while (*s && isspace((unsigned char)*s))
-    s++;
-  return s;
-}
-
-// fd を 1 行ずつ読む（\n を含めない）。0: EOF, 1: 1行読めた, -1: エラー
-static int fd_readline(int fd, char *buf, size_t cap) {
-  if (cap == 0)
-    return -1;
-
-  size_t i = 0;
-  while (i + 1 < cap) {
-    char c;
-    ssize_t n = read(fd, &c, 1);
-    if (n == 0) {
-      if (i == 0)
-        return 0; // EOF
-      break;      // 最終行（改行なし）
-    }
-    if (n < 0) {
-      if (errno == EINTR)
-        continue;
-      return -1;
-    }
-    if (c == '\n')
-      break;
-    buf[i++] = c;
-  }
-  buf[i] = '\0';
-  return 1;
-}
-
-static void add_include_paths_from_compiler(void) {
-  char *argv[] = {(char *)"cc", (char *)"-E", (char *)"-v", (char *)"-xc", (char *)"-", NULL};
-
-  int pipefd[2];
-  if (pipe(pipefd) != 0) {
-    error("pipe failed: %s", strerror(errno));
-  }
-
-  pid_t pid = fork();
-  if (pid < 0) {
-    error("fork failed: %s", strerror(errno));
-  }
-
-  if (pid == 0) {
-    // child
-    // stderr -> pipe write end
-    close(pipefd[0]);
-    if (dup2(pipefd[1], STDERR_FILENO) < 0)
-      _exit(127);
-    close(pipefd[1]);
-
-    // stdin -> /dev/null
-    int devnull = open("/dev/null", O_RDONLY);
-    if (devnull < 0)
-      _exit(127);
-    if (dup2(devnull, STDIN_FILENO) < 0)
-      _exit(127);
-    close(devnull);
-
-    // stdout -> /dev/null
-    int devnull2 = open("/dev/null", O_WRONLY);
-    if (devnull2 < 0)
-      _exit(127);
-    if (dup2(devnull2, STDOUT_FILENO) < 0)
-      _exit(127);
-
-    execvp(argv[0], argv);
-    close(devnull2);
-    _exit(127);
-  }
-
-  // parent
-  close(pipefd[1]);
-
-  char buf[4096];
-  int in_block = 0;
-  int parsing_done = 0;
-  int added = 0;
-
-  while (1) {
-    int r = fd_readline(pipefd[0], buf, sizeof buf);
-    if (r == 0)
-      break;
-    if (r < 0) {
-      close(pipefd[0]);
-      error("read from compiler output failed: %s", strerror(errno));
-    }
-
-    // Do not close the pipe immediately after parsing the search list.
-    // The compiler may continue writing diagnostic output to stderr.
-    if (parsing_done)
-      continue;
-
-    if (!in_block) {
-      if (strstr(buf, "#include <...> search starts here:"))
-        in_block = 1;
-      continue;
-    }
-
-    if (strstr(buf, "End of search list.")) {
-      parsing_done = 1;
-      continue;
-    }
-
-    char *line = lstrip_whitespace(buf);
-    if (*line == '\0')
-      continue;
-
-    char *tag = strstr(line, " (framework directory)");
-    if (tag)
-      *tag = '\0';
-
-    rstrip_whitespace(line);
-    if (*line == '\0')
-      continue;
-
-    append_include_path_if_absent(line);
-    added = 1;
-  }
-
-  close(pipefd[0]);
-
-  int status = 0;
-  if (waitpid(pid, &status, 0) < 0) {
-    error("waitpid failed: %s", strerror(errno));
-  }
-  // if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !added) {
-  //   error("failed to get include paths from default compiler");
-  // }
-  if (WIFSIGNALED(status)) {
-    error("default compiler terminated by signal %d", WTERMSIG(status));
-  }
-
-  if (!WIFEXITED(status)) {
-    error("default compiler terminated abnormally");
-  }
-
-  if (WEXITSTATUS(status) != 0) {
-    error("default compiler exited with status %d", WEXITSTATUS(status));
-  }
-
-  if (!added) {
-    error("failed to parse include paths from default compiler");
-  }
+  char *paths = read_file(file);
+  if (!paths)
+    error("cannot read %s", file);
+  char *path = strtok(paths, "\n");
+  if (!path)
+    error("no system include paths in %s", file);
+  for (; path; path = strtok(NULL, "\n"))
+    append_include_path_if_absent(path);
+  free(paths);
 }
 
 int main(int argc, char **argv) {
@@ -299,7 +163,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  add_include_paths_from_compiler();
+  add_system_include_paths();
   preprocess_initialize_builtins();
   initialize_builtin_functions();
 

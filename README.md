@@ -210,6 +210,8 @@ LACC_DUMP_RA=1 LACC_DUMP_RA_FN=main ./build/lacc -O1 -S foo.c -o foo.s
   producing a self-hosted compiler named `lacc`.  
   This ensures that your compiler can correctly compile its own code.  
 
+  LaCC searches directories specified with `-I` first, then the directories in `system_include_paths.txt` in the order listed. Keep this file in the same directory as the LaCC compiler executable.
+
 ### 3. Run specific files with the self-hosted compiler
 
   ```bash

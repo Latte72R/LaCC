@@ -10,6 +10,7 @@ CC_FLAGS_3:=-std=c99 -I $(INCLUDE_DIR) \
 CC_FLAGS:=$(CC_FLAGS_1)
 LACC_FLAGS:=-I $(INCLUDE_DIR)
 EXTENSION:=$(SRC_DIR)/extension.c
+SYSTEM_PATHS:=$(BUILD_DIR)/system_include_paths.txt
 HEADERS:=$(wildcard $(INCLUDE_DIR)/*.h)
 SRCS:=$(shell find $(SRC_DIR) -type f -name '*.c' | sort)
 SRCS:=$(filter-out $(EXTENSION),$(SRCS))
@@ -58,11 +59,15 @@ run: .run-selfhost ## Run a file with the self-hosted compiler
 .run-selfhost: $(SELFHOST) | $(BUILD_DIR)
 	@$(call runfile, $(SELFHOST), $(FILE))
 
-$(BOOSTSTRAP): $(SRCS) $(EXTENSION) $(HEADERS) | $(BUILD_DIR)
+$(SYSTEM_PATHS): scripts/system_include_paths.awk | $(BUILD_DIR)
+	@LC_ALL=C $(CC) -E -v -xc - </dev/null >/dev/null 2>$@.log || { cat $@.log >&2; exit 1; }
+	@awk -f $< $@.log >$@.tmp && mv $@.tmp $@
+
+$(BOOSTSTRAP): $(SRCS) $(EXTENSION) $(HEADERS) | $(BUILD_DIR) $(SYSTEM_PATHS)
 	@$(CC) $(CC_FLAGS) -o $(BOOSTSTRAP) $(SRCS) $(EXTENSION)
 	@echo "Bootstrap compiler created at '$@'."
 
-$(BUILD_DIR)/%.s: $(SRC_DIR)/%.c $(HEADERS) | $(BUILD_DIR)
+$(BUILD_DIR)/%.s: $(SRC_DIR)/%.c $(HEADERS) $(SYSTEM_PATHS) | $(BUILD_DIR) $(BOOSTSTRAP)
 	@mkdir -p $(dir $@)
 	@$(BOOSTSTRAP) $(LACC_FLAGS) $< -o $@
 
@@ -135,6 +140,10 @@ includetest: .includetest-selfhost ## Run include tests with the self-hosted com
 
 .includetest-selfhost: $(SELFHOST) | $(BUILD_DIR)
 	@$(call includetest, $(SELFHOST))
+	@mkdir -p "$(BUILD_DIR)/include test"
+	@printf '%s\n' '#include_next <stddef.h>' '#define FROM_I 1' > "$(BUILD_DIR)/include test/stddef.h"
+	@printf '%s\n' '#include <stddef.h>' 'size_t result = FROM_I;' > $(TMP_C)
+	@PATH=/nonexistent $(SELFHOST) -I "$(BUILD_DIR)/include test" $(TMP_C) -S -o $(TMP_S)
 
 # selfhost で src/*.c → stage3/*.s を生成
 $(STAGE3_DIR)/%.s: $(SRC_DIR)/%.c $(SELFHOST) | $(BUILD_DIR)
